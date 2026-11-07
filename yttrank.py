@@ -235,8 +235,11 @@ def get_json_data(endpoint, params):
     try:
         data = session.get(url, params=params, timeout=config.REQUEST_TIMEOUT).json()
     except requests.exceptions.Timeout:
+        increment_units()
         raise ValueError(f'‼️ Ошибка соединения [{id}]: timeout')
     except requests.exceptions.ConnectionError as e:
+        if 'Read timed out' in str(e):
+            increment_units()
         raise ValueError(f'‼️ Ошибка соединения [{id}]: {e}')
 
     if 'error' in data:
@@ -661,7 +664,6 @@ def get_new_videos(channel_id, new_video_ids=None, next_page_token=None):
             min_date = min(min_date, published_at)
         new_video_ids.append(video_id)
 
-    ###
     next_page_token = data.get('nextPageToken')
     if not next_page_token:
         return new_video_ids
@@ -748,12 +750,16 @@ def update(all=False):
 
 def update_videos(all=False):
     # Обновить просмотры, лайки и комментарии
+    ch_list = ','.join(f"'{c}'" for c in channels)
     if all:
         db_cursor.execute("SELECT id FROM videos")
     else:
         # все видео за предыдущий и текущий месяцы
-        db_cursor.execute("SELECT id FROM videos WHERE "
-                          "time >= strftime('%Y-%m', 'now', '-1 month')")
+        # db_cursor.execute("SELECT id FROM videos WHERE "
+        #                   "time >= strftime('%Y-%m', 'now', '-1 month')")
+        db_cursor.execute("SELECT id FROM videos WHERE channelId in ({}) AND "
+                          "time >= strftime('%Y-%m', 'now', '-1 month')"
+                          .format(ch_list))
     videos_ids = [row['id'] for row in db_cursor.fetchall()]
 
     len_videos_ids = len(videos_ids)
@@ -778,7 +784,6 @@ VALUES (?, ?, ?, ?, date('now'), time('now'))""", processed_video_list)
 
     log_info(f'updated {len(processed_video_list)} videos')
 
-# ----------------------------------------------------------------------
 
 def update_channels_info():
     log_info(f'UPDATE CHANNELS. num of channels: {len(channels)}')
@@ -812,7 +817,6 @@ FROM videos WHERE channelId = :id
 
     log_info('done.')
 
-# ----------------------------------------------------------------------
 
 def update_history(period=None):
     sql_template = """
@@ -840,7 +844,6 @@ def update_history(period=None):
     else:
         sql = sql_template.format('')
         db_cursor.execute(sql, (None,))
-
 
 
 def ranking(method='sum', period=None, shorts_factor=None):
@@ -939,7 +942,7 @@ ORDER BY time
 """
     if values:
         for cid in values:
-            db_cursor.execute('SELECT title FROM channels WHERE id = ?', (cid,))
+            db_cursor.execute('SELECT id, title FROM channels WHERE id = ? OR title = ? OR customUrl = ?', (cid, cid, cid))
             row = db_cursor.fetchone()
             if not row:
                 log_critical(f'❗️ Канал {cid} не найден')
@@ -948,7 +951,7 @@ ORDER BY time
                 sql = sql_template.format('title', 'WHERE channelId = ?')
             else:
                 sql = sql_template.format('title', 'channelId = ? AND')
-            db_cursor.execute(sql, (cid, sec_par))
+            db_cursor.execute(sql, (row['id'], sec_par))
             print(f'Видео с канала "{row["title"]}"')
             print_table(db_cursor)
             print()
@@ -1050,20 +1053,24 @@ def parse_args():
                         f'в каталоге {YTTRANK_DIR}, по умолчанию `%(default)s`)')
     parser.add_argument('-c', '--channels', nargs='+', metavar='CHANNELID',
                         help='проверить только указанные каналы')
+
     parser.add_argument('-a', '--add', metavar='CHANNEL',
                         help='добавить канал (URL or ID)')
     parser.add_argument('-A', '--add-and-scan', metavar='CHANNEL',
                         help='добавить канал и 50 последних видео с него (URL or ID)')
+
     parser.add_argument('-d', '--del', nargs='+', dest='delete',
                         metavar=('CHANNELID', 'COMMENT'),
                         help='пометить канал disabled '
                         '(можно добавить причину удаления)')
     parser.add_argument('--delete-from-db',
                         help='удалить канал и все его видео из базы данных')
+
     parser.add_argument('-i', '--channel-info', metavar='CHANNEL',
                         help='показать инфо канала (ID or Title)')
     parser.add_argument('-L', '--channel-videos', metavar='CHANNEL',
                         help='показать список видео канала (ID or Title)')
+
     parser.add_argument('-r', '--delete-video', metavar='VIDEOID',
                         help='удалить видео из БД')
     parser.add_argument('-v', '--video', metavar='VIDEO',
@@ -1076,10 +1083,10 @@ def parse_args():
     parser.add_argument('-u', '--upcoming', action='store_true',
                         help='показать запланированные стримы')
     parser.add_argument('-N', '--last-nums', nargs='+',
-                        metavar=('NUMS', 'CHANNELID'),
+                        metavar=('NUMS', 'CHANNEL'),
                         help='показать последние NUMS видео; можно указать ID каналов')
     parser.add_argument('-H', '--last-hours', nargs='+',
-                        metavar=('HOURS', 'CHANNELID'),
+                        metavar=('HOURS', 'CHANNEL'),
                         help='показать видео за последние HOURS часов; '
                         'можно указать ID каналов')
     parser.add_argument('-l', '--loop', type=int, nargs='?', metavar='MINUTES',
@@ -1087,6 +1094,7 @@ def parse_args():
                         default=None, # Значение, если вообще НЕ передали флаг --loop
                         help='Запустить в бесконечном цикле. '
                         'Можно указать интервал в минутах')
+
     parser.add_argument('--update', action='store_true',
                         help='обновить статистику видео за текущий и предыдущий '
                         'месяцы и информацию и статистику всех каналов')
@@ -1099,6 +1107,7 @@ def parse_args():
                         help='обновить информацию и статистику всех каналов')
     parser.add_argument('--update-history', action='store_true',
                         help='обновить summary')
+
     parser.add_argument('--ranking', nargs='?', choices=['avg', 'sum',
                                                         'erv', 'erv+shorts'],
                         const='sum', default=None, help='рейтинг (дефолт `sum`). '
@@ -1114,6 +1123,7 @@ def parse_args():
                         'количество просмотров шортсов умножать на 0.1; '
                         '`--shorts-factor 0` = не учитывать шортсы. '
                         'По умолчанию 1')
+
     parser.add_argument('--sql', help='выполнить SQL запрос. '
                         '`--sql help` покажет самые распространенные случаи')
     parser.add_argument('--verbose', action='store_true')
@@ -1257,22 +1267,19 @@ def main():
 
     if options.channel_info:
         cid = options.channel_info
-        if cid.startswith(('UC', 'PL')):
-            db_cursor.execute('SELECT * FROM channels WHERE id = ?', (cid,))
-        elif cid.startswith('@'):
-            db_cursor.execute('SELECT * FROM channels WHERE customUrl = ?', (cid,))
-        else:
-            db_cursor.execute('SELECT * FROM channels WHERE title = ?', (cid,))
+        db_cursor.execute('SELECT * FROM channels WHERE id = ? OR title = ? OR customUrl = ?', (cid, cid, cid))
         row = db_cursor.fetchone()
-        if row:
-            for key in row.keys():
-                value = row[key]
-                if options.no_null and value is None:
-                    continue
-                if options.no_description and key == 'description':
-                    continue
-                print(f'{key+":":<14} {value}')
-            db_cursor.execute("""
+        if not row:
+            print(f'Канал {cid} не найден')
+            return
+        for key in row.keys():
+            value = row[key]
+            if options.no_null and value is None:
+                continue
+            if options.no_description and key == 'description':
+                continue
+            print(f'{key+":":<14} {value}')
+        db_cursor.execute("""
 SELECT
     COUNT(*) AS [Всего видео:],
     COUNT(CASE WHEN strftime('%Y-%m', time) = strftime('%Y-%m', 'now')
@@ -1282,11 +1289,9 @@ SELECT
         THEN viewCount END) AS [Просмотров в этом месяце:]
 FROM videos WHERE channelId = ?
 """, (row['id'],))
-            row = db_cursor.fetchone()
-            for key in row.keys():
-                print(f'{key:<14}', f'{row[key] or 0:_}'.replace('_', ' '))
-        else:
-            print(f'Канал {cid} не найден')
+        row = db_cursor.fetchone()
+        for key in row.keys():
+            print(f'{key:<14}', f'{row[key] or 0:_}'.replace('_', ' '))
         return
 
     if options.channel_videos:
