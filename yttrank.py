@@ -238,8 +238,8 @@ def get_json_data(endpoint, params):
         increment_units()
         raise ValueError(f'‼️ Ошибка соединения [{id}]: timeout')
     except requests.exceptions.ConnectionError as e:
-        if 'Read timed out' in str(e):
-            increment_units()
+        # if 'Read timed out' in str(e):
+        #     increment_units()
         raise ValueError(f'‼️ Ошибка соединения [{id}]: {e}')
 
     if 'error' in data:
@@ -1051,6 +1051,9 @@ def parse_args():
     parser.add_argument('--db', metavar='NAME', default='default',
                         help=f'имя базы данных (файла без расширения '
                         f'в каталоге {YTTRANK_DIR}, по умолчанию `%(default)s`)')
+    parser.add_argument('--proxy', metavar='URL',
+                        help=f'прокси (например, http://127.0.0.1:8080)')
+
     parser.add_argument('-c', '--channels', nargs='+', metavar='CHANNELID',
                         help='проверить только указанные каналы')
 
@@ -1140,10 +1143,18 @@ def main():
     session = requests.Session()
     options = parse_args()
     config = Config(options.db)
+
     if options.verbose:
         config.VERBOSE = True
     load_api_key()
     init_db()
+
+    if options.proxy:
+        log_info(f'set proxy: {options.proxy}')
+        session.proxies.update({
+            'http': options.proxy,
+            'https': options.proxy
+        })
 
     if options.sql:
         if options.sql == 'help':
